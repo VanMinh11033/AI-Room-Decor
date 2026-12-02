@@ -239,15 +239,21 @@ def test_setup(client, db_session, catalog_fixture):
     db_session.commit()
 
     mock_cf = MockCloudflareProvider()
+    prev_skill_flag = settings.room_decor_skill_enabled
+    settings.room_decor_skill_enabled = True
     app.dependency_overrides[get_image_provider] = lambda: mock_cf
 
-    return {
-        "user": user,
-        "headers": headers,
-        "project": project,
-        "catalog": catalog_fixture,
-        "mock_cf": mock_cf,
-    }
+    try:
+        yield {
+            "user": user,
+            "headers": headers,
+            "project": project,
+            "catalog": catalog_fixture,
+            "mock_cf": mock_cf,
+        }
+    finally:
+        settings.room_decor_skill_enabled = prev_skill_flag
+        app.dependency_overrides.pop(get_image_provider, None)
 
 
 # =============================================================================

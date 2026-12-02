@@ -134,14 +134,16 @@ export default function DesignGenerationPage() {
   }
 
   const isQuotaFallback = generation.verification_status === "COMPOSITE_FALLBACK";
-  const headingTitle =
-    generation.provider === "cloudflare"
-      ? "Phương án phối cảnh AI Studio"
-      : generation.provider === "composite"
-      ? "Phương án phối cảnh Chuẩn Catalog"
-      : generation.provider === "gemini_manual_import"
-      ? "Phương án phối cảnh Studio Cao cấp"
-      : "Phương án phối cảnh Concept";
+  const isGenuineFlux = generation.provider === "cloudflare" && !isQuotaFallback;
+  const headingTitle = isGenuineFlux
+    ? "Phương án phối cảnh AI FLUX.2 Dev"
+    : isQuotaFallback
+    ? "Phương án ghép 2D Offline (Fallback — Không phải AI FLUX)"
+    : generation.provider === "composite"
+    ? "Phương án phối cảnh Chuẩn Catalog 2D"
+    : generation.provider === "gemini_manual_import"
+    ? "Phương án phối cảnh Studio Cao cấp"
+    : "Phương án phối cảnh Concept";
 
   return (
     <div className="space-y-8 pb-20 w-full min-w-0 max-w-full">
@@ -207,10 +209,20 @@ export default function DesignGenerationPage() {
         <div className="overflow-hidden rounded-2xl border border-[#8A6B4E]/30 bg-white shadow-sm flex flex-col justify-between w-full min-w-0">
           <div className="flex items-center justify-between border-b border-[#242B23]/10 px-4 sm:px-5 py-3.5">
             <div className="flex items-center gap-2 min-w-0">
-              <h3 className="font-serif text-sm font-bold text-[#242B23] truncate">Sau khi decor (Phối cảnh AI)</h3>
+              <h3 className="font-serif text-sm font-bold text-[#242B23] truncate">
+                {isGenuineFlux
+                  ? "Sau khi decor (Phối cảnh AI FLUX.2 Dev)"
+                  : isQuotaFallback
+                  ? "Sau khi decor (Ghép 2D Offline — Không phải AI FLUX)"
+                  : generation.provider === "composite"
+                  ? "Sau khi decor (Chuẩn Catalog 2D)"
+                  : "Sau khi decor (Phối cảnh AI)"}
+              </h3>
               <StatusBadge variant="customer_pick">
-                {generation.provider === "cloudflare"
-                  ? "AI Studio"
+                {isGenuineFlux
+                  ? "AI FLUX.2"
+                  : isQuotaFallback
+                  ? "Fallback 2D"
                   : generation.provider === "composite"
                   ? "Chuẩn Catalog"
                   : "Studio"}
@@ -260,9 +272,9 @@ export default function DesignGenerationPage() {
         </div>
       ) : isQuotaFallback ? (
         <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4 sm:p-5 text-xs text-amber-950 w-full min-w-0">
-          <p className="font-bold text-amber-900 text-sm">Phương án phối cảnh chuẩn Catalog</p>
+          <p className="font-bold text-amber-900 text-sm">Bản ghép 2D Offline Chuẩn Catalog (Fallback — Không phải AI FLUX)</p>
           <p className="mt-1 leading-relaxed text-amber-900/80">
-            Để đảm bảo trải nghiệm liên tục, Studio hiển thị ảnh bố cục trực tiếp từ catalog thật 100% của bộ sưu tập nội thất.
+            Kết quả này được tạo bằng bộ ghép 2D cục bộ từ ảnh sản phẩm catalog thật khi dịch vụ Cloud AI hết hạn mức hoặc tạm tắt. Đây không phải ảnh khuếch tán Cloudflare FLUX.
           </p>
         </div>
       ) : (

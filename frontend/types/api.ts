@@ -330,6 +330,46 @@ export type AdminAIUsageSummary = {
   gemini_system_quota_remaining?: number;
   cloudflare_system_quota_remaining?: number;
   cost_disclaimer?: string;
+  graduation_demo_enabled?: boolean;
+  graduation_demo_switch_source?: string;
+  graduation_demo_daily_limit?: number;
+  cloudflare_workers_paid_enabled?: boolean;
+  cloudflare_effective_system_limit?: number;
+  cloudflare_neuron_usage_reliable?: boolean;
+  cloudflare_neuron_budget_reason?: string;
+  cloudflare_neurons_estimated_daily_limit?: number;
+  cloudflare_neurons_estimated_used?: number;
+  cloudflare_neurons_estimated_remaining?: number;
+  ai_access_mode?: "DEFENSE_ONLY" | "PUBLIC_TRIAL" | "DISABLED" | string;
+  ai_access_mode_source?: string;
+  ai_access_mode_updated_at?: string | null;
+  ai_access_mode_updated_by_email?: string | null;
+  normal_daily_user_limit?: number;
+  presenter_configured?: boolean;
+  image_provider?: string;
+  image_model?: string;
+};
+
+export type AdminAIAccessModeStatus = {
+  mode: "DEFENSE_ONLY" | "PUBLIC_TRIAL" | "DISABLED";
+  source: string;
+  persistent: boolean;
+  message: string;
+  presenter_configured: boolean;
+  graduation_demo_enabled: boolean;
+  graduation_demo_daily_limit: number;
+  normal_daily_user_limit: number;
+  cloudflare_neurons_estimated_daily_limit: number;
+  cloudflare_neurons_estimated_used: number;
+  cloudflare_neurons_estimated_remaining: number;
+  cloudflare_system_quota_remaining: number;
+  cloudflare_neuron_usage_reliable: boolean;
+  cloudflare_neuron_budget_reason: string;
+  cloud_ai_enabled: boolean;
+  image_provider: string;
+  image_model: string;
+  updated_at?: string | null;
+  updated_by_email?: string | null;
 };
 
 export type AdminAIUsageListResponse = {

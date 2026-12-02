@@ -376,9 +376,17 @@ def test_backend_rejects_online_and_vnpay(client, db_session):
         assert res.status_code in (400, 422)
 
 
+@pytest.mark.tidb_concurrency
 def test_concurrent_checkout_requests(client, db_session):
-    """TC09: Hai request đặt hàng đồng thời -> Chỉ 1 request thành công, 1 request bị từ chối, không trừ trùng kho."""
+    """TC09: Hai request đặt hàng đồng thời -> Chỉ 1 request thành công, 1 request bị từ chối, không trừ trùng kho.
+    Yêu cầu InnoDB/TiDB row-level SELECT ... FOR UPDATE (SQLite bỏ qua FOR UPDATE nên tách khỏi SQLite unit run).
+    """
     import concurrent.futures
+    from sqlalchemy.engine import make_url
+    from conftest import TEST_DATABASE_URL
+
+    if make_url(TEST_DATABASE_URL).get_backend_name() == "sqlite":
+        pytest.skip("SQLite ignores SELECT ... FOR UPDATE; run against TiDB/MySQL via TEST_DATABASE_URL")
 
     customer = register_user(client, "concurrent-user@example.com")
     lamp = create_product(db_session, "Đèn Concurrent", "den-concurrent", price="100000.00", stock=1)

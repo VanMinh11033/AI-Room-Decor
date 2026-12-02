@@ -7,12 +7,17 @@ import {
   BrainCircuit,
   CheckCircle2,
   Cpu,
+  Lock,
+  PowerOff,
   RotateCcw,
+  ShieldCheck,
+  Users,
   Zap,
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
 import { apiFetch } from "@/lib/api";
-import type { AdminAIUsageListResponse } from "@/types/api";
+import type { AdminAIAccessModeStatus, AdminAIUsageListResponse } from "@/types/api";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import {
   AdminEmptyState,
   AdminPageHeader,
@@ -33,6 +38,10 @@ export default function AdminAIUsagePage() {
   const [taskType, setTaskType] = useState("");
   const [status, setStatus] = useState("");
   const [data, setData] = useState<AdminAIUsageListResponse | null>(null);
+  const [accessModeData, setAccessModeData] = useState<AdminAIAccessModeStatus | null>(null);
+  const [pendingMode, setPendingMode] = useState<"DEFENSE_ONLY" | "PUBLIC_TRIAL" | "DISABLED" | null>(null);
+  const [switchingMode, setSwitchingMode] = useState(false);
+  const [modeFeedback, setModeFeedback] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -43,17 +52,42 @@ export default function AdminAIUsagePage() {
     if (status) params.set("status", status);
     setLoading(true);
     try {
-      const res = await apiFetch<AdminAIUsageListResponse>(
-        `/api/admin/ai-usage?${params.toString()}`,
-        { signal }
-      );
+      const [res, modeRes] = await Promise.all([
+        apiFetch<AdminAIUsageListResponse>(
+          `/api/admin/ai-usage?${params.toString()}`,
+          { signal }
+        ),
+        apiFetch<AdminAIAccessModeStatus>("/api/admin/ai-access-mode", { signal }),
+      ]);
       setData(res);
+      setAccessModeData(modeRes);
       setError("");
     } catch (err) {
       if (signal?.aborted) return;
       setError(err instanceof Error ? err.message : "Không tải được log AI.");
     } finally {
       if (!signal?.aborted) setLoading(false);
+    }
+  }
+
+  async function handleConfirmModeChange() {
+    if (!pendingMode) return;
+    setSwitchingMode(true);
+    setModeFeedback("");
+    try {
+      const updated = await apiFetch<AdminAIAccessModeStatus>("/api/admin/ai-access-mode", {
+        method: "POST",
+        body: JSON.stringify({ mode: pendingMode }),
+      });
+      setAccessModeData(updated);
+      setModeFeedback(updated.message);
+      setPendingMode(null);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể cập nhật quyền tạo ảnh AI.");
+      setPendingMode(null);
+    } finally {
+      setSwitchingMode(false);
     }
   }
 
@@ -84,6 +118,52 @@ export default function AdminAIUsagePage() {
   const geminiPercent = Math.min(100, Math.round((geminiUsed / geminiLimit) * 100));
 
   const isKillSwitchActive = summary?.cloud_ai_enabled === false;
+  const activeMode = accessModeData?.mode ?? (summary?.ai_access_mode as "DEFENSE_ONLY" | "PUBLIC_TRIAL" | "DISABLED" | undefined) ?? "PUBLIC_TRIAL";
+  const presenterConfigured = accessModeData?.presenter_configured ?? summary?.presenter_configured ?? false;
+  const demoPrivilegeActive = accessModeData?.graduation_demo_enabled ?? summary?.graduation_demo_enabled ?? false;
+  const normalUserLimit = accessModeData?.normal_daily_user_limit ?? summary?.normal_daily_user_limit ?? 1;
+  const demoDailyLimit = accessModeData?.graduation_demo_daily_limit ?? summary?.graduation_demo_daily_limit ?? 25;
+  const remainingNeurons = accessModeData?.cloudflare_neurons_estimated_remaining ?? summary?.cloudflare_neurons_estimated_remaining ?? 0;
+  const dailyNeuronBudget = accessModeData?.cloudflare_neurons_estimated_daily_limit ?? summary?.cloudflare_neurons_estimated_daily_limit ?? 9500;
+  const neuronReliable = accessModeData?.cloudflare_neuron_usage_reliable ?? summary?.cloudflare_neuron_usage_reliable ?? true;
+  const providerName = accessModeData?.image_provider ?? summary?.image_provider ?? "cloudflare";
+  const providerModel = accessModeData?.image_model ?? summary?.image_model ?? "@cf/black-forest-labs/flux-2-dev";
+  const lastModeChangedAt = accessModeData?.updated_at ?? summary?.ai_access_mode_updated_at ?? null;
+  const lastModeChangedBy = accessModeData?.updated_by_email ?? summary?.ai_access_mode_updated_by_email ?? null;
+
+  const modeBadgeMeta: Record<string, { label: string; badgeClass: string }> = {
+    DEFENSE_ONLY: {
+      label: "DEFENSE_ONLY · Bảo vệ đồ án",
+      badgeClass: "border-amber-300 bg-amber-50 text-amber-800",
+    },
+    PUBLIC_TRIAL: {
+      label: "PUBLIC_TRIAL · Dùng thử công khai",
+      badgeClass: "border-emerald-300 bg-emerald-50 text-emerald-800",
+    },
+    DISABLED: {
+      label: "DISABLED · Tạm khóa tạo ảnh AI",
+      badgeClass: "border-rose-300 bg-rose-50 text-rose-800",
+    },
+  };
+  const currentModeUi = modeBadgeMeta[activeMode] ?? modeBadgeMeta.PUBLIC_TRIAL;
+
+  const confirmCopy: Record<"DEFENSE_ONLY" | "PUBLIC_TRIAL" | "DISABLED", { title: string; desc: string; label: string }> = {
+    DEFENSE_ONLY: {
+      title: "Chuyển sang Chế độ Bảo vệ Đồ án (DEFENSE_ONLY)?",
+      desc: "Chỉ duy nhất tài khoản thuyết trình được ủy quyền mới có thể tạo ảnh AI mới. Các tài khoản khác sẽ bị chặn với HTTP 403 nhưng vẫn xem được phòng và lịch sử thiết kế cũ.",
+      label: "Bật DEFENSE_ONLY",
+    },
+    PUBLIC_TRIAL: {
+      title: "Mở Chế độ Dùng thử Công khai (PUBLIC_TRIAL)?",
+      desc: `Cho phép người dùng đã đăng nhập tạo ảnh AI trong giới hạn ${normalUserLimit} lượt/tài khoản/ngày và luôn tôn trọng trần ngân sách Cloudflare Neurons toàn hệ thống.`,
+      label: "Mở PUBLIC_TRIAL",
+    },
+    DISABLED: {
+      title: "Tạm ngưng toàn bộ tính năng tạo ảnh AI (DISABLED)?",
+      desc: "Chặn toàn bộ yêu cầu tạo ảnh AI mới (bao gồm cả tài khoản thuyết trình). Các ảnh thiết kế đã tạo trước đó vẫn giữ nguyên.",
+      label: "Tạm khóa AI",
+    },
+  };
 
   const tableColumns = [
     { key: "id", label: "Mã Log" },
@@ -103,6 +183,113 @@ export default function AdminAIUsagePage() {
         eyebrow="Hạ tầng & Giám sát AI"
         title="Theo dõi AI & Hạn mức Quota"
         subtitle="Giám sát hạn ngạch Cloudflare Workers AI & Gemini Cloud theo thời gian thực, quản lý cơ chế an toàn và bảo vệ chi phí vận hành."
+      />
+
+      {/* 1B. Graduation Defense Access Mode Switch */}
+      <AdminSurfaceCard
+        title="Quyền tạo ảnh AI"
+        subtitle="Kiểm soát tập trung chế độ vận hành AI cho buổi bảo vệ tốt nghiệp và giai đoạn dùng thử công khai"
+      >
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-bold ${currentModeUi.badgeClass}`}>
+              <ShieldCheck size={14} />
+              {currentModeUi.label}
+            </span>
+            {modeFeedback && (
+              <span className="text-xs font-semibold text-emerald-700">{modeFeedback}</span>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-[#2D332C]/10 bg-[#FAF8F5] p-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#777777]">Tài khoản thuyết trình</p>
+              <p className="mt-1 text-sm font-bold text-[#242424]">
+                {presenterConfigured
+                  ? demoPrivilegeActive
+                    ? "Đã ủy quyền & đang bật"
+                    : "Đã cấu hình (giới hạn thường)"
+                  : "Chưa cấu hình server"}
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#2D332C]/10 bg-[#FAF8F5] p-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#777777]">Hạn mức Public / Demo</p>
+              <p className="mt-1 text-sm font-bold text-[#242424]">
+                {normalUserLimit} lượt thường · {demoDailyLimit} lượt demo/ngày
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#2D332C]/10 bg-[#FAF8F5] p-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#777777]">Ngân sách Cloudflare ước tính</p>
+              <p className="mt-1 text-sm font-bold text-[#242424]">
+                {neuronReliable
+                  ? `${remainingNeurons.toLocaleString("vi-VN")} / ${dailyNeuronBudget.toLocaleString("vi-VN")} Neurons`
+                  : "Không xác minh được (đã khóa an toàn)"}
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#2D332C]/10 bg-[#FAF8F5] p-3.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#777777]">Engine & Trạng thái</p>
+              <p className="mt-1 text-sm font-bold text-[#242424]">
+                {isKillSwitchActive ? "Cloud AI đang tắt" : `${providerName} · ${providerModel}`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between gap-4 border-t border-[#2D332C]/10 pt-4 md:flex-row md:items-center">
+            <div className="text-xs text-[#666666] space-y-0.5">
+              <p>
+                Thay đổi gần nhất:{" "}
+                <strong className="text-[#242424]">
+                  {lastModeChangedAt ? new Date(lastModeChangedAt).toLocaleString("vi-VN") : "Chưa có bản ghi thủ công (theo cấu hình env)"}
+                </strong>
+              </p>
+              <p>
+                Quản trị viên thực hiện:{" "}
+                <strong className="text-[#242424]">{lastModeChangedBy || "Hệ thống mặc định"}</strong>
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                disabled={switchingMode || activeMode === "DEFENSE_ONLY"}
+                onClick={() => setPendingMode("DEFENSE_ONLY")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Lock size={14} />
+                Enable Defense Only
+              </button>
+              <button
+                type="button"
+                disabled={switchingMode || activeMode === "PUBLIC_TRIAL"}
+                onClick={() => setPendingMode("PUBLIC_TRIAL")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Users size={14} />
+                Enable Public Trial
+              </button>
+              <button
+                type="button"
+                disabled={switchingMode || activeMode === "DISABLED"}
+                onClick={() => setPendingMode("DISABLED")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-900 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <PowerOff size={14} />
+                Disable Generation
+              </button>
+            </div>
+          </div>
+        </div>
+      </AdminSurfaceCard>
+
+      <ConfirmDialog
+        isOpen={pendingMode !== null}
+        onClose={() => !switchingMode && setPendingMode(null)}
+        onConfirm={handleConfirmModeChange}
+        title={pendingMode ? confirmCopy[pendingMode].title : ""}
+        description={pendingMode ? confirmCopy[pendingMode].desc : ""}
+        confirmLabel={pendingMode ? confirmCopy[pendingMode].label : "Xác nhận"}
+        variant={pendingMode === "DISABLED" ? "danger" : "primary"}
+        loading={switchingMode}
       />
 
       {/* 2. Infrastructure & Quota Executive Cards */}
@@ -143,8 +330,8 @@ export default function AdminAIUsagePage() {
                 />
               </div>
               <div className="flex items-center justify-between text-[11px] text-[#FAF8F5]/65">
-                <span>Hạn mức người dùng: <strong>3 lượt / user / ngày</strong></span>
-                <span>Ngân sách miễn phí: <strong>10.000 Neurons / ngày</strong></span>
+                <span>Hạn mức người dùng: <strong>{normalUserLimit} lượt / user / ngày</strong></span>
+                <span>Ngân sách miễn phí: <strong>{dailyNeuronBudget.toLocaleString("vi-VN")} Neurons / ngày</strong></span>
               </div>
             </div>
 

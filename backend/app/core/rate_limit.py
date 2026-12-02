@@ -75,10 +75,71 @@ class SlidingWindowRateLimiter:
         if not settings.rate_limit_enabled:
             return
 
-        key = self._resolve_client_key(request)
-        # In local development mode, relax limits by 10x so paired programming and manual demo testing are not blocked
+        # Resolve user or client IP
+        user = getattr(request.state, "user", None)
+        user_id = getattr(user, "id", None) if user else None
+        if not user_id:
+            auth = request.headers.get("authorization")
+            if auth and auth.lower().startswith("bearer "):
+                token = auth[7:].strip()
+                try:
+                    from app.core.security import decode_token
+                    sub = decode_token(token, "access")
+                    if sub and str(sub).isdigit():
+                        user_id = int(sub)
+                except Exception:
+                    pass
+
+        is_demo = False
+        if (
+            self.scope == "design_generation"
+            and user_id
+            and bool(getattr(settings, "enable_graduation_demo", False))
+        ):
+            db_gen = None
+            db = None
+            try:
+                from app.core.database import SessionLocal, get_db
+                from app.services.ai_quota_service import AIQuotaService
+
+                req_app = getattr(request, "app", None)
+                override = req_app.dependency_overrides.get(get_db) if req_app else None
+                if override is not None:
+                    db_gen = override()
+                    db = next(db_gen)
+                else:
+                    db = SessionLocal()
+                is_demo = AIQuotaService(db).is_graduation_demo_user(user_id)
+            except Exception:
+                is_demo = False
+            finally:
+                if db_gen is not None:
+                    try:
+                        db_gen.close()
+                    except Exception:
+                        pass
+                elif db is not None:
+                    try:
+                        db.close()
+                    except Exception:
+                        pass
+
+        if user_id:
+            key = f"{self.scope}:user:{user_id}"
+        else:
+            forwarded_for = request.headers.get("x-forwarded-for")
+            if forwarded_for:
+                client_ip = forwarded_for.split(",")[0].strip()
+            elif request.client and request.client.host:
+                client_ip = request.client.host
+            else:
+                client_ip = "127.0.0.1"
+            key = f"{self.scope}:ip:{client_ip}"
+
         dev_override = self.max_requests * 10 if settings.app_env.lower() == "development" else None
-        allowed, retry_after = self.check(key, max_override=dev_override)
+        effective_max = max(getattr(settings, "graduation_demo_burst_limit", 15), dev_override or 0) if is_demo else dev_override
+
+        allowed, retry_after = self.check(key, max_override=effective_max)
         if not allowed:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,

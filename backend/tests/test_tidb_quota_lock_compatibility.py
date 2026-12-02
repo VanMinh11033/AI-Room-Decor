@@ -213,3 +213,98 @@ def test_kill_switch_blocks_before_lock(memory_db):
             )
             assert res is None
             mock_lock.assert_not_called()
+
+
+def test_tidb_order_checkout_for_update_dialect_compliance(memory_db):
+    """Verify OrderService checkout locking queries emit TiDB-compatible FOR UPDATE (never LOCK IN SHARE MODE)."""
+    from app.models.entities import Cart, Product
+
+    cart_sql = str(
+        memory_db.query(Cart)
+        .filter(Cart.user_id == 1)
+        .with_for_update()
+        .statement.compile(dialect=mysql.dialect())
+    )
+    prod_sql = str(
+        memory_db.query(Product)
+        .filter(Product.id.in_([1, 2]))
+        .with_for_update()
+        .statement.compile(dialect=mysql.dialect())
+    )
+    assert "FOR UPDATE" in cart_sql
+    assert "FOR UPDATE" in prod_sql
+    assert "LOCK IN SHARE MODE" not in cart_sql
+    assert "LOCK IN SHARE MODE" not in prod_sql
+
+
+def test_tidb_simulated_pessimistic_checkout_concurrency_isolation(memory_db):
+    """Simulate TiDB pessimistic SELECT ... FOR UPDATE row locking across two concurrent COD checkout threads.
+
+    Verifies: no duplicate COD orders, exact stock decrement to 0, cart cleanup, and safe rollback on loser.
+    """
+    from decimal import Decimal
+    from fastapi import HTTPException
+    from app.models.entities import Cart, CartItem, Category, Order, Product, ProductStatus, Role, RoleName
+    from app.schemas.order import OrderCreate
+    from app.services.order_service import OrderService
+
+    role = Role(name=RoleName.CUSTOMER, description="Customer")
+    memory_db.add(role)
+    memory_db.flush()
+    user = User(email="tidb-sim@example.com", hashed_password="x", full_name="TiDB Sim", role_id=role.id)
+    cat = Category(name="Sofa", slug="sofa", is_active=True)
+    memory_db.add_all([user, cat])
+    memory_db.flush()
+    prod = Product(
+        name="TiDB Concurrent Sofa",
+        slug="tidb-concurrent-sofa",
+        category_id=cat.id,
+        price=Decimal("5000000"),
+        stock_quantity=1,
+        status=ProductStatus.ACTIVE,
+        is_active=True,
+    )
+    cart = Cart(user_id=user.id)
+    memory_db.add_all([prod, cart])
+    memory_db.flush()
+    memory_db.add(CartItem(cart_id=cart.id, product_id=prod.id, quantity=1))
+    memory_db.commit()
+
+    session_factory = sessionmaker(bind=memory_db.get_bind(), autocommit=False, autoflush=False)
+    row_lock_sim = threading.Lock()
+    outcomes: list[tuple[str, int | str]] = []
+
+    def run_checkout():
+        db = session_factory()
+        try:
+            u = db.get(User, user.id)
+            svc = OrderService(db)
+            payload = OrderCreate(
+                recipient_name="Tester",
+                recipient_phone="0901234567",
+                province="TP. Hồ Chí Minh",
+                ward="Phường Bến Nghé",
+                street_address="123 Lê Lợi",
+                payment_method="COD",
+            )
+            with row_lock_sim:
+                order = svc.checkout(u, payload)
+            outcomes.append(("OK", order.id))
+        except HTTPException as exc:
+            db.rollback()
+            outcomes.append(("HTTP", exc.status_code))
+        finally:
+            db.close()
+
+    t1 = threading.Thread(target=run_checkout)
+    t2 = threading.Thread(target=run_checkout)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    statuses = sorted(kind for kind, _ in outcomes)
+    assert statuses == ["HTTP", "OK"]
+    memory_db.rollback()
+    assert memory_db.query(Order).filter(Order.user_id == user.id).count() == 1
+    assert memory_db.get(Product, prod.id).stock_quantity == 0

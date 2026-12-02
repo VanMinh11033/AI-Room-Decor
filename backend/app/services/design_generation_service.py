@@ -459,7 +459,7 @@ class DesignGenerationService:
         """
         started_at = perf_counter()
         composite_provider = CompositeImageProvider()
-        source_image_path = RoomImageStorageService().resolve(project.room_image_path)
+        source_image_path = self._resolve_source_room_image(project)
         storage = ProductImageStorageService()
 
         # Step 1: Detect and select ISOLATED images for each product
@@ -851,6 +851,11 @@ class DesignGenerationService:
         if not project.room_image_path:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="ROOM_IMAGE_REQUIRED")
 
+        is_cloud_provider = self.image_provider.provider_name in ("cloudflare", "gemini", "openai", "qwencloud")
+        is_explicit_catalog_mode = getattr(payload, "generation_mode", None) == "CATALOG_ACCURATE"
+        if is_cloud_provider and not is_explicit_catalog_mode:
+            AIQuotaService(self.db).enforce_generation_access_policy(current_user.id)
+
         rec_service = RecommendationService(self.db)
         preference, analysis, recommendations = rec_service.recommend_for_project(current_user, project_id, limit=50)
         effective_pref = getattr(rec_service, "last_effective_preference", None) or preference
@@ -1032,23 +1037,59 @@ class DesignGenerationService:
 
             # 4. Daily Quota Check & Atomic Reservation
             if is_cloud:
+                req_source_path = self._resolve_source_room_image(project)
+                estimated_req_neurons = (
+                    quota_service.estimate_cloudflare_design_neurons(
+                        req_source_path,
+                        reference_count=len(manifest_reference_paths),
+                    )
+                    if self.image_provider.provider_name == "cloudflare"
+                    else None
+                )
                 reservation = quota_service.reserve_quota(
                     user_id=current_user.id,
                     project_id=project.id,
                     provider=self.image_provider.provider_name,
                     model=self.image_provider.model_name,
                     task_type="ROOM_DESIGN_GENERATION",
+                    estimated_neurons=estimated_req_neurons,
                 )
                 if reservation is None:
-                    user_usage, sys_usage = quota_service.get_daily_usage(current_user.id, self.image_provider.provider_name)
+                    user_usage, sys_usage = quota_service.get_daily_usage(
+                        current_user.id,
+                        self.image_provider.provider_name,
+                        task_type="ROOM_DESIGN_GENERATION",
+                    )
                     user_limit, sys_limit = quota_service.get_quota_limits(self.image_provider.provider_name)
-                    if user_usage >= user_limit:
+                    is_demo = quota_service.is_graduation_demo_user(current_user.id)
+                    effective_user_limit = getattr(settings, "graduation_demo_daily_limit", 25) if is_demo else user_limit
+
+                    budget_exhausted = False
+                    eff_budget = used_neurons = required_neurons = 0
+                    budget_reliable = True
+                    budget_reason = "OK"
+                    if self.image_provider.provider_name == "cloudflare":
+                        eff_budget, used_neurons, _, _, budget_reliable, budget_reason = quota_service.get_cloudflare_neuron_budget_status()
+                        required_neurons = estimated_req_neurons or getattr(settings, "cloudflare_estimated_neurons_per_design", 1800)
+                        budget_exhausted = (not budget_reliable) or ((used_neurons + required_neurons) > eff_budget)
+
+                    if user_usage >= effective_user_limit:
                         err_code = "CLOUDFLARE_IMAGE_QUOTA_ERROR"
-                        err_msg = f"Đã đạt giới hạn tạo ảnh Cloudflare AI của bạn trong ngày ({user_usage}/{user_limit} lượt). Vui lòng thử lại vào ngày mai."
+                        err_msg = f"Đã đạt giới hạn tạo ảnh Cloudflare AI của bạn trong ngày ({user_usage}/{effective_user_limit} lượt). Vui lòng thử lại vào ngày mai (07:00 sáng) hoặc chọn chế độ Phối cảnh Chuẩn Catalog."
                         status_code = status.HTTP_429_TOO_MANY_REQUESTS
                     elif sys_usage >= sys_limit:
                         err_code = "CLOUDFLARE_IMAGE_QUOTA_ERROR"
-                        err_msg = f"Hệ thống đã đạt giới hạn tạo ảnh Cloudflare AI trong ngày ({sys_usage}/{sys_limit} lượt). Vui lòng thử lại vào ngày mai."
+                        err_msg = f"Hệ thống đã đạt giới hạn tạo ảnh Cloudflare AI toàn hệ thống hôm nay ({sys_usage}/{sys_limit} lượt). Vui lòng thử lại vào ngày mai (07:00 sáng)."
+                        status_code = status.HTTP_429_TOO_MANY_REQUESTS
+                    elif budget_exhausted:
+                        err_code = "CLOUDFLARE_PROVIDER_BUDGET_EXCEEDED"
+                        if not budget_reliable:
+                            paid_note = f"Không xác minh được hạn mức Neurons khả dụng ({budget_reason})."
+                        elif not getattr(settings, "cloudflare_workers_paid_enabled", False):
+                            paid_note = "Gói Free Tier (10.000 Neurons/ngày) đã chạm ngưỡng ngân sách an toàn."
+                        else:
+                            paid_note = f"Ngân sách Neurons ngày đã đạt trần ({used_neurons}/{eff_budget} Neurons)."
+                        err_msg = f"Ngân sách Cloudflare Workers AI hôm nay đã hết ({used_neurons}/{eff_budget} Neurons; {paid_note}). Hệ thống dừng gọi AI ngoài để tránh vượt chi phí."
                         status_code = status.HTTP_429_TOO_MANY_REQUESTS
                     else:
                         err_code = "CLOUDFLARE_IMAGE_LOCK_BUSY"
@@ -1097,7 +1138,7 @@ class DesignGenerationService:
         started_at = perf_counter()
         try:
             self.db.refresh(generation)
-            source_image_path = RoomImageStorageService().resolve(project.room_image_path)
+            source_image_path = self._resolve_source_room_image(project)
             provider_result = self._generate(
                 source_image_path,
                 prompt,
@@ -1448,6 +1489,15 @@ class DesignGenerationService:
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT if is_timeout else status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="INTERNAL_GENERATION_ERROR",
             ) from exc
+
+    def _resolve_source_room_image(self, project: RoomProject) -> Path:
+        """Resolve source room image, preferring Cloudinary HTTPS URL on ephemeral hosts."""
+        image_source = (
+            project.room_image_url
+            if (project.room_image_url and project.room_image_url.startswith(("http://", "https://")))
+            else project.room_image_path
+        )
+        return RoomImageStorageService().resolve(image_source)
 
     def _get_owned_project(self, current_user: User, project_id: int) -> RoomProject:
         project = (

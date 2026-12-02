@@ -89,27 +89,47 @@ def test_single_button_ai_design_flow(client, db_session):
 
     db_session.commit()
 
-    # 3. Lấy danh sách gợi ý và tự động chọn 1-3 sản phẩm
+    # 3. Lấy danh sách gợi ý và tự động chọn 1-3 sản phẩm phù hợp danh mục phòng
     rec_res = client.get(f"/api/room-projects/{project['id']}/recommendations?limit=10", headers=headers)
     assert rec_res.status_code == 200
-    rec_items = rec_res.json()["items"]
+    rec_payload = rec_res.json()
+    rec_items = rec_payload["items"]
     assert len(rec_items) >= 2
 
-    # Logic autoSelectTopProducts (tối đa 3 sản phẩm phù hợp nhất)
-    auto_selected_ids = [item["product"]["id"] for item in rec_items[:3]]
+    pref_cat_ids = {c["id"] for c in (rec_payload.get("preference") or {}).get("categories", [])}
+    auto_selected_ids = [
+        item["product"]["id"]
+        for item in rec_items
+        if (not pref_cat_ids or item["product"]["category_id"] in pref_cat_ids)
+    ][:3]
     assert 1 <= len(auto_selected_ids) <= 3
     assert best.id in auto_selected_ids
 
-    # 4. Mock Cloudflare FLUX và thực hiện bấm nút 'TẠO THIẾT KẾ AI'
+    # 4. Mock Cloudflare FLUX và kiểm tra cả luồng AUTO (bundle) lẫn luồng UI MANUAL
     mock_cf = MockCloudflareImageProvider()
     app.dependency_overrides[get_image_provider] = lambda: mock_cf
 
     try:
         with patch.object(settings, "enable_cloud_ai", True):
+            # 4a. AUTO mode với các sản phẩm đề xuất phù hợp danh mục phải thành công 201
+            auto_res = client.post(
+                f"/api/room-projects/{project['id']}/design-generations",
+                json={
+                    "product_ids": auto_selected_ids,
+                    "selection_mode": "AUTO",
+                    "generation_mode": "AI_PHOTOREALISTIC_PREVIEW",
+                    "force": True,
+                },
+                headers=headers,
+            )
+            assert auto_res.status_code == 201, auto_res.text
+
+            # 4b. Luồng chính từ UI Frontend (/recommendations) gửi selection_mode="MANUAL"
             gen_res = client.post(
                 f"/api/room-projects/{project['id']}/design-generations",
                 json={
                     "product_ids": auto_selected_ids,
+                    "selection_mode": "MANUAL",
                     "generation_mode": "AI_PHOTOREALISTIC_PREVIEW",
                     "force": True,
                 },
@@ -119,16 +139,20 @@ def test_single_button_ai_design_flow(client, db_session):
             gen_data = gen_res.json()
 
             # 5. Xác nhận Cloudflare nhận đúng ảnh phòng và sản phẩm
-            assert mock_cf.call_count == 1
+            assert mock_cf.call_count == 2
             assert mock_cf.last_source_path is not None
             assert mock_cf.last_source_path.exists()
             assert len(mock_cf.last_reference_paths) == len(auto_selected_ids)
             for ref_path in mock_cf.last_reference_paths:
                 assert ref_path.exists()
 
-            # Prompt chứa đúng ID sản phẩm
+            # Prompt chứa đúng ID sản phẩm (hỗ trợ cả định dạng legacy và Skill Bridge)
             for pid in auto_selected_ids:
-                assert f"Product ID #{pid}" in mock_cf.last_prompt or f"Product ID {pid}" in mock_cf.last_prompt
+                assert (
+                    f"Product ID #{pid}" in mock_cf.last_prompt
+                    or f"Product ID {pid}" in mock_cf.last_prompt
+                    or f"Product #{pid}" in mock_cf.last_prompt
+                )
 
             # 6. Đúng 1 ảnh kết quả, metadata chính xác
             assert gen_data["provider"] == "cloudflare"

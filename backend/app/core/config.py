@@ -66,6 +66,21 @@ class Settings(BaseSettings):
     cloudflare_daily_system_limit: int = 5
     ai_in_flight_timeout_seconds: int = 300
 
+    # Cloudflare Workers AI Provider Budget Control (FLUX.2 Dev & Vision)
+    cloudflare_workers_paid_enabled: bool = False
+    cloudflare_free_tier_daily_neurons: int = 10000
+    cloudflare_daily_neuron_budget: int = 9500
+    cloudflare_estimated_neurons_per_design: int = 1800
+    cloudflare_estimated_neurons_per_vision: int = 25
+
+    # Graduation Demo Entitlement & Safety configuration
+    enable_graduation_demo: bool = False
+    ai_generation_access_mode: str | None = None  # Production defaults to DEFENSE_ONLY unless overridden by Admin DB policy or env
+    graduation_demo_email: str | None = None
+    graduation_demo_user_id: int | None = None
+    graduation_demo_daily_limit: int = 25
+    graduation_demo_burst_limit: int = 15
+
     # AI Room Decor Skill V1.0 Feature Flags
     room_decor_skill_enabled: bool = False
     room_decor_min_score: float = 85.0

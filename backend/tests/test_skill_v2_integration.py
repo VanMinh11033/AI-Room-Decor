@@ -22,6 +22,8 @@ import numpy as np
 from PIL import Image
 from unittest.mock import patch, MagicMock
 
+pytest.importorskip("cv2", reason="Optional Skill V2 tests require opencv-python-headless (room_decor_v2_enabled=False in V1)")
+
 from app.core.config import settings
 from app.ai.skill_bridge.v2 import (
     Engine,

@@ -14,7 +14,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getPreselectedProduct } from "@/lib/studio";
+import { clearPreselectedProduct, getPreselectedProduct } from "@/lib/studio";
 import { EmptyImagePlaceholder, ScoreBadge } from "@/components/customer/DesignPrimitives";
 import { apiAssetUrl, apiFetch } from "@/lib/api";
 import { addToCart } from "@/lib/cart";
@@ -140,6 +140,9 @@ function RecommendationsContent() {
           }
         }
         initialSelected = Array.from(new Set([preselectedId, ...initialSelected])).slice(0, MAX_SELECTED_PRODUCTS);
+        if (!preselectParam && preselected) {
+          clearPreselectedProduct();
+        }
       }
 
       setSelectedIds(initialSelected);
@@ -247,14 +250,22 @@ function RecommendationsContent() {
       const sanitizedMsg = typeof message === "string" ? message.replace(/Bearer\s+[A-Za-z0-9-_.]+/gi, "Bearer ***").replace(/[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+/g, "***@***.***") : "Unknown Error";
       console.error("AI Studio Generation Diagnostic:", sanitizedMsg);
 
-      if (message.includes("CLOUDFLARE_IMAGE_DAILY_QUOTA_EXCEEDED") || message.includes("4006")) {
-        setGenerationError("Studio hiện đang có lượng yêu cầu thiết kế cao trong ngày. Để đảm bảo chất lượng thẩm mỹ cao nhất, hệ thống sẽ mở thêm lượt tạo phối cảnh mới vào 07:00 sáng mai (giờ Việt Nam). Bạn vẫn có thể xem lại các phương án đã lưu hoặc tiếp tục chọn sản phẩm catalog.");
+      if (message.includes("AI_GENERATION_DEFENSE_RESTRICTED")) {
+        setGenerationError("Hệ thống đang trong chế độ trình diễn bảo vệ đồ án (DEFENSE_ONLY). Chỉ tài khoản thuyết trình được ủy quyền mới có thể tạo ảnh AI lúc này; bạn vẫn có thể duyệt catalog và xem các phương án đã lưu.");
+      } else if (message.includes("AI_GENERATION_DISABLED")) {
+        setGenerationError("Tính năng tạo ảnh AI hiện đang tạm khóa bởi quản trị viên. Các phương án thiết kế đã tạo trước đó vẫn được giữ nguyên.");
+      } else if (message.includes("CLOUDFLARE_IMAGE_DAILY_QUOTA_EXCEEDED") || message.includes("4006")) {
+        setGenerationError("Hạn mức 10.000 Neurons miễn phí hôm nay của Cloudflare AI đã chạm trần (mã 4006). Hệ thống sẽ làm mới lúc 07:00 sáng mai (giờ Việt Nam). Bạn vẫn có thể xem lại các phương án đã lưu hoặc chọn chế độ Phối cảnh Chuẩn Catalog.");
+      } else if (message.includes("CLOUDFLARE_PROVIDER_BUDGET_EXCEEDED")) {
+        const detailPart = message.split(":").slice(1).join(":").trim();
+        setGenerationError(detailPart || "Ngân sách Cloudflare Workers AI hôm nay đã đạt giới hạn cho phép. Hệ thống tạm dừng gọi AI để bảo vệ chi phí.");
       } else if (message.includes("CLOUDFLARE_IMAGE_RATE_LIMIT_OR_BUSY") || message.includes("3040")) {
-        setGenerationError("Hệ thống đang đồng thời xử lý phối cảnh cho nhiều khách hàng. Không gian của bạn đang được ưu tiên hàng đợi, vui lòng bấm thử lại sau 30–60 giây.");
+        setGenerationError("Máy chủ Cloudflare AI đang quá tải tạm thời (mã 3040). Vui lòng thử lại sau 30–60 giây.");
       } else if (message.includes("CLOUDFLARE_IMAGE_LOCK_BUSY")) {
-        setGenerationError("Hệ thống đang hoàn tất xử lý không gian trước đó. Vui lòng bấm thử lại sau giây lát.");
+        setGenerationError("Hệ thống đang hoàn tất tác vụ phối cảnh trước đó. Vui lòng bấm thử lại sau giây lát.");
       } else if (message.includes("CLOUDFLARE_IMAGE_QUOTA_ERROR") || message.includes("quota")) {
-        setGenerationError("Studio hiện đang điều phối hàng đợi tạo ảnh. Vui lòng thử lại sau giây lát hoặc vào khung giờ tiếp theo.");
+        const detailPart = message.split(":").slice(1).join(":").trim();
+        setGenerationError(detailPart || "Bạn đã đạt giới hạn tạo ảnh AI hôm nay. Vui lòng thử lại vào 07:00 sáng mai hoặc chọn chế độ Phối cảnh Chuẩn Catalog.");
       } else if (message.includes("CLOUDFLARE_IMAGE_SERVER_ERROR") || message.includes("3043")) {
         setGenerationError("Dịch vụ AI tạo phối cảnh tạm thời bận. Đội ngũ kỹ thuật đang tự động tối ưu đường truyền, vui lòng thử lại sau giây lát.");
       } else if (message.includes("CLOUDFLARE_IMAGE_AUTH_ERROR")) {

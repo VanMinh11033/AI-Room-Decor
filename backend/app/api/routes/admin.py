@@ -21,9 +21,13 @@ from app.models.entities import (
     User,
 )
 from app.schemas.admin import (
+    AdminAIAccessModeRequest,
+    AdminAIAccessModeResponse,
     AdminAIUsageListResponse,
     AdminAIUsageSummary,
     AdminDashboardResponse,
+    AdminGraduationDemoSwitchRequest,
+    AdminGraduationDemoSwitchResponse,
     AdminRecentAIUsage,
     AdminRecentOrder,
     AdminRecentRoomProject,
@@ -203,6 +207,18 @@ def list_ai_usage(
         AIUsageLog.status.in_(["SUCCESS", "RESERVED", "TIMEOUT_SUSPECTED"]),
     ).count()
 
+    from app.services.ai_quota_service import AIQuotaService
+
+    quota_service = AIQuotaService(db)
+    demo_enabled, _, demo_source = quota_service.get_graduation_demo_switch_status(db)
+    access_info = quota_service.get_ai_generation_access_mode_info(db)
+    presenter_configured = bool(
+        getattr(settings, "graduation_demo_user_id", None)
+        or (isinstance(getattr(settings, "graduation_demo_email", None), str) and settings.graduation_demo_email.strip())
+    )
+    cf_neuron_budget, cf_neurons_used, cf_neurons_remaining, cf_additional_designs, cf_usage_reliable, cf_budget_reason = quota_service.get_cloudflare_neuron_budget_status()
+    effective_cf_limit = quota_service.get_effective_cloudflare_system_limit()
+
     composite_calls = summary_base.filter(AIUsageLog.provider == "composite").count()
     gemini_limit = settings.gemini_daily_system_limit
     cf_limit = settings.cloudflare_daily_system_limit
@@ -223,8 +239,29 @@ def list_ai_usage(
         gemini_daily_system_limit=gemini_limit,
         cloudflare_daily_system_limit=cf_limit,
         gemini_system_quota_remaining=max(0, gemini_limit - today_gemini_calls),
-        cloudflare_system_quota_remaining=max(0, cf_limit - today_cloudflare_calls),
+        cloudflare_system_quota_remaining=min(max(0, cf_limit - today_cloudflare_calls), cf_additional_designs),
         cost_disclaimer="Chi phí ước tính dựa trên cấu hình, chưa có dữ liệu billing thực tế từ Cloudflare/Gemini",
+        graduation_demo_enabled=demo_enabled,
+        graduation_demo_switch_source=demo_source,
+        graduation_demo_email=getattr(settings, "graduation_demo_email", None),
+        graduation_demo_user_id=getattr(settings, "graduation_demo_user_id", None),
+        graduation_demo_daily_limit=getattr(settings, "graduation_demo_daily_limit", 25),
+        graduation_demo_burst_limit=getattr(settings, "graduation_demo_burst_limit", 15),
+        cloudflare_workers_paid_enabled=bool(getattr(settings, "cloudflare_workers_paid_enabled", False)),
+        cloudflare_effective_system_limit=effective_cf_limit,
+        cloudflare_neuron_usage_reliable=cf_usage_reliable,
+        cloudflare_neuron_budget_reason=cf_budget_reason,
+        cloudflare_neurons_estimated_daily_limit=cf_neuron_budget,
+        cloudflare_neurons_estimated_used=cf_neurons_used,
+        cloudflare_neurons_estimated_remaining=cf_neurons_remaining,
+        ai_access_mode=access_info["mode"],
+        ai_access_mode_source=access_info["source"],
+        ai_access_mode_updated_at=access_info["updated_at"],
+        ai_access_mode_updated_by_email=access_info["updated_by_email"],
+        normal_daily_user_limit=int(getattr(settings, "cloudflare_daily_user_limit", 5)),
+        presenter_configured=presenter_configured,
+        image_provider=getattr(settings, "image_provider", "cloudflare"),
+        image_model=getattr(settings, "image_model", "@cf/black-forest-labs/flux-2-dev"),
     )
     return AdminAIUsageListResponse(total=total, summary=summary, items=[_serialize_ai_usage(item) for item in items])
 
@@ -289,5 +326,116 @@ def _serialize_ai_usage(log: AIUsageLog) -> AdminRecentAIUsage:
         total_tokens=log.total_tokens,
         estimated_cost=Decimal(str(log.estimated_cost)) if log.estimated_cost is not None else Decimal("0"),
         error_code=log.error_code,
+        error_message=log.error_message,
         created_at=log.created_at,
     )
+
+
+@router.get("/graduation-demo-switch", response_model=AdminGraduationDemoSwitchResponse)
+def get_graduation_demo_switch(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    from app.services.ai_quota_service import AIQuotaService
+
+    enabled, _, source = AIQuotaService.get_graduation_demo_switch_status(db)
+    return AdminGraduationDemoSwitchResponse(
+        enabled=enabled,
+        source=source,
+        persistent=True,
+        message="Chế độ demo tốt nghiệp đang " + ("BẬT" if enabled else "TẮT"),
+        graduation_demo_email=settings.graduation_demo_email,
+        graduation_demo_user_id=settings.graduation_demo_user_id,
+        graduation_demo_daily_limit=settings.graduation_demo_daily_limit,
+    )
+
+
+@router.post("/graduation-demo-switch", response_model=AdminGraduationDemoSwitchResponse)
+def toggle_graduation_demo_switch(
+    payload: AdminGraduationDemoSwitchRequest,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+):
+    from app.services.ai_quota_service import AIQuotaService
+
+    enabled, _, source = AIQuotaService.set_graduation_demo_switch_status(db, current_admin, payload.enabled)
+    status_str = "BẬT" if enabled else "TẮT (Đã kích hoạt ngắt khẩn cấp bền vững trên DB)"
+    return AdminGraduationDemoSwitchResponse(
+        enabled=enabled,
+        source=source,
+        persistent=True,
+        message=f"Đã chuyển trạng thái demo tốt nghiệp sang: {status_str}",
+        graduation_demo_email=settings.graduation_demo_email,
+        graduation_demo_user_id=settings.graduation_demo_user_id,
+        graduation_demo_daily_limit=settings.graduation_demo_daily_limit,
+    )
+
+
+def _build_access_mode_response(db: Session, info: dict) -> AdminAIAccessModeResponse:
+    from app.services.ai_quota_service import AIQuotaService
+
+    quota_service = AIQuotaService(db)
+    demo_enabled, _, _ = quota_service.get_graduation_demo_switch_status(db)
+    cf_budget, cf_used, cf_remaining, cf_additional_designs, cf_reliable, cf_reason = quota_service.get_cloudflare_neuron_budget_status()
+    now_utc = datetime.now(UTC)
+    today_start = datetime(now_utc.year, now_utc.month, now_utc.day, tzinfo=UTC)
+    today_cf_calls = (
+        db.query(AIUsageLog)
+        .filter(
+            AIUsageLog.provider == "cloudflare",
+            AIUsageLog.created_at >= today_start,
+            AIUsageLog.status.in_(["SUCCESS", "RESERVED", "TIMEOUT_SUSPECTED"]),
+        )
+        .count()
+    )
+    eff_limit = quota_service.get_effective_cloudflare_system_limit()
+    sys_remaining = min(max(0, eff_limit - today_cf_calls), cf_additional_designs)
+    presenter_configured = bool(
+        getattr(settings, "graduation_demo_user_id", None)
+        or (isinstance(getattr(settings, "graduation_demo_email", None), str) and settings.graduation_demo_email.strip())
+    )
+    mode_labels = {
+        "DEFENSE_ONLY": "DEFENSE_ONLY (Chỉ tài khoản thuyết trình được ủy quyền)",
+        "PUBLIC_TRIAL": "PUBLIC_TRIAL (Mở dùng thử công khai theo hạn mức ngày)",
+        "DISABLED": "DISABLED (Tạm ngưng toàn bộ tác vụ tạo ảnh AI mới)",
+    }
+    return AdminAIAccessModeResponse(
+        mode=info["mode"],
+        source=info["source"],
+        persistent=bool(info.get("persistent", True)),
+        message=f"Quyền tạo ảnh AI hiện tại: {mode_labels.get(info['mode'], info['mode'])}",
+        presenter_configured=presenter_configured,
+        graduation_demo_enabled=demo_enabled,
+        graduation_demo_email=getattr(settings, "graduation_demo_email", None),
+        graduation_demo_user_id=getattr(settings, "graduation_demo_user_id", None),
+        graduation_demo_daily_limit=getattr(settings, "graduation_demo_daily_limit", 25),
+        normal_daily_user_limit=int(getattr(settings, "cloudflare_daily_user_limit", 5)),
+        cloudflare_neurons_estimated_daily_limit=cf_budget,
+        cloudflare_neurons_estimated_used=cf_used,
+        cloudflare_neurons_estimated_remaining=cf_remaining,
+        cloudflare_system_quota_remaining=sys_remaining,
+        cloudflare_neuron_usage_reliable=cf_reliable,
+        cloudflare_neuron_budget_reason=cf_reason,
+        cloud_ai_enabled=bool(getattr(settings, "enable_cloud_ai", True)),
+        image_provider=getattr(settings, "image_provider", "cloudflare"),
+        image_model=getattr(settings, "image_model", "@cf/black-forest-labs/flux-2-dev"),
+        updated_at=info.get("updated_at"),
+        updated_by_email=info.get("updated_by_email"),
+    )
+
+
+@router.get("/ai-access-mode", response_model=AdminAIAccessModeResponse)
+def get_ai_access_mode(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    from app.services.ai_quota_service import AIQuotaService
+
+    info = AIQuotaService.get_ai_generation_access_mode_info(db)
+    return _build_access_mode_response(db, info)
+
+
+@router.post("/ai-access-mode", response_model=AdminAIAccessModeResponse)
+def set_ai_access_mode(
+    payload: AdminAIAccessModeRequest,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(require_admin),
+):
+    from app.services.ai_quota_service import AIQuotaService
+
+    info = AIQuotaService.set_ai_generation_access_mode(db, current_admin, payload.mode)
+    return _build_access_mode_response(db, info)

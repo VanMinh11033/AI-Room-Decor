@@ -1,4 +1,5 @@
 import base64
+import math
 import time
 from io import BytesIO
 from pathlib import Path
@@ -7,7 +8,7 @@ from typing import Any, Callable
 import httpx
 from PIL import Image, UnidentifiedImageError
 
-from app.ai.image.base import GeneratedImage, ImageProviderError
+from app.ai.image.base import GeneratedImage, ImageGenerationUsage, ImageProviderError
 
 # FLUX.2 [dev] requires each image dimension to be strictly below 512 pixels.
 MAX_INPUT_IMAGE_SIDE = 511
@@ -74,10 +75,17 @@ class CloudflareImageProvider:
             raise ImageProviderError("CLOUDFLARE_IMAGE_RESPONSE_ERROR", self._safe_error_message(str(exc))) from exc
 
         attempts = self.max_retries + 1
+        num_inputs = len(files)
         for attempt in range(attempts):
             try:
                 response = self._post(data=data, files=files)
-                return self._parse_response(response)
+                return self._parse_response(
+                    response,
+                    steps=int(data["steps"]),
+                    input_tiles=num_inputs,
+                    target_w=target_w,
+                    target_h=target_h,
+                )
             except ImageProviderError as exc:
                 if not exc.transient or attempt >= attempts - 1:
                     raise
@@ -109,14 +117,44 @@ class CloudflareImageProvider:
     def _backoff_delay(self, attempt: int) -> float:
         return self.base_backoff_seconds * (2**attempt)
 
-    def _parse_response(self, response: httpx.Response) -> GeneratedImage:
+    def _estimate_flux_neurons(
+        self,
+        steps: int,
+        input_tiles: int,
+        target_w: int,
+        target_h: int,
+    ) -> int:
+        """
+        Estimate FLUX.2 [dev] Neurons from actual Cloudflare billing formula:
+        - Input: 18.75 Neurons per 512x512 tile per step
+        - Output: 37.50 Neurons per 512x512 tile per step
+        """
+        out_tiles = max(1, math.ceil(target_w / 512)) * max(1, math.ceil(target_h / 512))
+        neurons = steps * (input_tiles * 18.75 + out_tiles * 37.50)
+        return int(math.ceil(neurons))
+
+    def _parse_response(
+        self,
+        response: httpx.Response,
+        *,
+        steps: int = 8,
+        input_tiles: int = 1,
+        target_w: int = 1024,
+        target_h: int = 1024,
+    ) -> GeneratedImage:
+        estimated_neurons = self._estimate_flux_neurons(steps, input_tiles, target_w, target_h)
         if response.status_code >= 400:
             raise self._map_http_error(response)
         content_type = response.headers.get("content-type", "")
         if content_type.startswith("image/"):
             if not response.content:
                 raise ImageProviderError("CLOUDFLARE_IMAGE_RESPONSE_ERROR", "Cloudflare returned an empty image response")
-            return self._validated_generated_image(response.content, content_type.split(";")[0])
+            img = self._validated_generated_image(response.content, content_type.split(";")[0])
+            img.usage = ImageGenerationUsage(
+                total_tokens=estimated_neurons,
+                estimated_cost=round(estimated_neurons * 0.000011, 6),
+            )
+            return img
         try:
             body = response.json()
         except (ValueError, UnicodeDecodeError) as exc:
@@ -141,6 +179,16 @@ class CloudflareImageProvider:
                 "CLOUDFLARE_IMAGE_API_ERROR",
                 self._response_diagnostic(message, response),
             )
+        # Prefer actual reported Neurons from Cloudflare response if present
+        reported_neurons = None
+        try:
+            raw_neurons = body.get("result", {}).get("usage", {}).get("neurons")
+            if raw_neurons is not None and float(raw_neurons) > 0:
+                reported_neurons = int(math.ceil(float(raw_neurons)))
+        except Exception:
+            reported_neurons = None
+        final_neurons = reported_neurons if reported_neurons is not None else estimated_neurons
+
         encoded = self._extract_encoded_image(body)
         image_content_type = self._extract_content_type(encoded) or "image/jpeg"
         if encoded.startswith("data:"):
@@ -151,7 +199,12 @@ class CloudflareImageProvider:
             raise ImageProviderError("CLOUDFLARE_IMAGE_RESPONSE_ERROR", "Cloudflare returned invalid base64 image data") from exc
         if not data:
             raise ImageProviderError("CLOUDFLARE_IMAGE_RESPONSE_ERROR", "Cloudflare returned empty image data")
-        return self._validated_generated_image(data, image_content_type)
+        img = self._validated_generated_image(data, image_content_type)
+        img.usage = ImageGenerationUsage(
+            total_tokens=final_neurons,
+            estimated_cost=round(final_neurons * 0.000011, 6),
+        )
+        return img
 
     def _validated_generated_image(self, data: bytes, declared_content_type: str) -> GeneratedImage:
         try:
