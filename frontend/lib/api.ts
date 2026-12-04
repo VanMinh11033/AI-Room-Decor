@@ -51,6 +51,45 @@ export function clearTokens() {
   inFlightToken = null;
 }
 
+let inFlightRefreshPromise: Promise<string | null> | null = null;
+
+async function refreshAccessToken(): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  const refreshToken = window.localStorage.getItem("refresh_token");
+  if (!refreshToken) return null;
+
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+
+  inFlightRefreshPromise = (async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!response.ok) {
+        clearTokens();
+        return null;
+      }
+      const data = await response.json();
+      if (data?.access_token && data?.refresh_token) {
+        setTokens(data.access_token, data.refresh_token);
+        return data.access_token as string;
+      }
+      clearTokens();
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefreshPromise = null;
+    }
+  })();
+
+  return inFlightRefreshPromise;
+}
+
 export function apiAssetUrl(path?: string | null, options?: { width?: number }) {
   if (!path) return "";
   if (path.includes("res.cloudinary.com") && path.includes("/upload/")) {
@@ -117,10 +156,15 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   }
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const isPublicCall = isSafeRead && isPublicCatalogPath(normalizedPath);
+  const isAuthEndpoint =
+    normalizedPath.startsWith("/api/auth/login") ||
+    normalizedPath.startsWith("/api/auth/register") ||
+    normalizedPath.startsWith("/api/auth/refresh");
   const token = getAccessToken();
   if (token && !isPublicCall) headers.set("Authorization", `Bearer ${token}`);
 
   let attempt = 0;
+  let refreshedOn401 = false;
   while (attempt <= maxRetries) {
     attempt++;
     const currentTimeoutMs = attempt === 1 ? timeoutMs : 15000;
@@ -156,6 +200,22 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
       });
       clearTimeout(timeoutId);
       if (cleanupListeners) cleanupListeners();
+
+      if (
+        response.status === 401 &&
+        !isAuthEndpoint &&
+        !isPublicCall &&
+        !refreshedOn401 &&
+        token
+      ) {
+        const nextToken = await refreshAccessToken();
+        if (nextToken) {
+          refreshedOn401 = true;
+          headers.set("Authorization", `Bearer ${nextToken}`);
+          attempt--;
+          continue;
+        }
+      }
 
       if (!response.ok) {
         const body = await response.json().catch(() => ({ detail: "Request failed" }));

@@ -140,7 +140,7 @@ function RecommendationsContent() {
           }
         }
         initialSelected = Array.from(new Set([preselectedId, ...initialSelected])).slice(0, MAX_SELECTED_PRODUCTS);
-        if (!preselectParam && preselected) {
+        if (preselected) {
           clearPreselectedProduct();
         }
       }

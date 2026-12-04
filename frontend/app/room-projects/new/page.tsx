@@ -27,13 +27,18 @@ function NewRoomProjectContent() {
   const preselectId = searchParams.get("preselect_product_id");
 
   useEffect(() => {
+    if (!preselectId) {
+      clearPreselectedProduct();
+      setPreselectedName(null);
+      return;
+    }
     const product = getPreselectedProduct();
-    if (product && (preselectId === String(product.id) || !preselectId)) {
+    if (product && preselectId === String(product.id)) {
       setPreselectedName(product.name);
       if (!title) {
         setTitle(`Phòng thiết kế cùng ${product.name}`);
       }
-    } else if (preselectId) {
+    } else {
       apiFetch<Product>(`/api/products/${preselectId}`)
         .then((p) => {
           if (p) {

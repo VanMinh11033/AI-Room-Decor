@@ -432,18 +432,18 @@ export default function CheckoutPage() {
 
               <div className="mt-5 space-y-3">
                 {/* Phương thức 1: COD (Khuyên dùng & Active) */}
-                <label className="flex cursor-pointer items-start gap-4 rounded-2xl border-2 border-[#8A6B4E] bg-[#FBF9F5] p-4.5 shadow-sm transition hover:border-[#8A6B4E]/80">
+                <label className="flex cursor-pointer items-start gap-4 rounded-2xl border-2 border-[#8A6B4E] bg-[#FBF9F5] p-4 sm:p-5 shadow-sm transition hover:border-[#8A6B4E]/80">
                   <input
                     type="radio"
                     name="paymentMethod"
                     value="COD"
                     checked={paymentMethod === "COD"}
                     readOnly
-                    className="mt-1 h-4 w-4 accent-[#8A6B4E]"
+                    className="mt-1 h-4 w-4 shrink-0 accent-[#8A6B4E]"
                   />
-                  <div className="flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Banknote size={18} className="text-[#8A6B4E]" />
+                      <Banknote size={18} className="shrink-0 text-[#8A6B4E]" />
                       <span className="font-bold text-[#242B23]">Thanh toán khi nhận hàng (COD)</span>
                       <span className="rounded-full bg-[#EBF6EE] px-2.5 py-0.5 text-[11px] font-bold text-[#1E6B37]">
                         Khuyên dùng
@@ -456,16 +456,16 @@ export default function CheckoutPage() {
                 </label>
 
                 {/* Phương thức 2: VNPAY & Thẻ trực tuyến (Disabled - Sắp ra mắt) */}
-                <div className="flex cursor-not-allowed items-start gap-4 rounded-2xl border border-[#DDD7CD]/70 bg-[#FBF9F5]/40 p-4.5 opacity-60">
+                <div className="flex cursor-not-allowed items-start gap-4 rounded-2xl border border-[#DDD7CD]/70 bg-[#FBF9F5]/40 p-4 sm:p-5 opacity-60">
                   <input
                     type="radio"
                     name="paymentMethod"
                     disabled
-                    className="mt-1 h-4 w-4 text-[#5A6258]/30 cursor-not-allowed"
+                    className="mt-1 h-4 w-4 shrink-0 text-[#5A6258]/30 cursor-not-allowed"
                   />
-                  <div className="flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <CreditCard size={18} className="text-[#5A6258]" />
+                      <CreditCard size={18} className="shrink-0 text-[#5A6258]" />
                       <span className="font-bold text-[#5A6258]">VNPAY &amp; Thẻ ngân hàng / Ví điện tử</span>
                       <span className="rounded-full bg-[#FEF7E6] px-2.5 py-0.5 text-[10px] font-bold text-[#9E5600]">
                         Sắp ra mắt
@@ -565,8 +565,8 @@ export default function CheckoutPage() {
                   )}
                 </div>
 
-                <div className="mt-4 flex items-baseline justify-between border-t border-[#DDD7CD]/60 pt-3">
-                  <div>
+                <div className="mt-4 flex items-baseline justify-between gap-3 border-t border-[#DDD7CD]/60 pt-3">
+                  <div className="min-w-0">
                     <span className="font-serif text-base font-bold text-[#242B23]">Tổng thanh toán COD:</span>
                     {isBulky && (
                       <p className="text-[11px] font-medium text-amber-800">
@@ -574,16 +574,16 @@ export default function CheckoutPage() {
                       </p>
                     )}
                   </div>
-                  <div className="text-right">
+                  <div className="shrink-0 text-right">
                     {isBulky ? (
                       <div>
-                        <span className="font-serif text-xl font-bold text-[#8A6B4E]">
+                        <span className="font-serif text-xl font-bold whitespace-nowrap tabular-nums text-[#8A6B4E]">
                           {subtotal.toLocaleString("vi-VN")} đ
                         </span>
                         <span className="block text-[11px] font-medium text-[#5A6258]">+ Phí vận chuyển</span>
                       </div>
                     ) : (
-                      <span className="font-serif text-2xl font-bold text-[#8A6B4E]">
+                      <span className="font-serif text-xl sm:text-2xl font-bold whitespace-nowrap tabular-nums text-[#8A6B4E]">
                         {Number(shippingPreview?.total_amount || (subtotal + 30000)).toLocaleString("vi-VN")} đ
                       </span>
                     )}

@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.main import app
 from app.models.entities import AIUsageLog, Product, ProductImage, RoomDesignGeneration, RoomProject
 from app.schemas.room_project import RoomAnalysisResult
-from app.services.storage_service import RoomImageStorageService
+from app.services.storage_service import ProductImageStorageService, RoomImageStorageService
 
 from test_recommendations import setup_recommendation_case
 from test_design_generations import add_room_image
@@ -24,6 +24,31 @@ def make_test_image(size=(400, 300), color=(180, 200, 220), format="JPEG"):
     buf = io.BytesIO()
     Image.new("RGB", size, color=color).save(buf, format=format)
     return buf.getvalue()
+
+
+def make_isolated_png_bytes(size=(300, 300), color=(150, 110, 75, 255)) -> bytes:
+    from PIL import ImageDraw
+
+    img = Image.new("RGBA", size, color=(0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([50, 50, size[0] - 50, size[1] - 50], fill=color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def seed_product_catalog_images(db_session, products, isolated=False):
+    prod_storage = ProductImageStorageService()
+    for product in products:
+        if not product.images:
+            continue
+        rel = Path(product.images[0].image_url.lstrip("/")).name
+        dest = prod_storage.storage_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if isolated:
+            dest.write_bytes(make_isolated_png_bytes())
+        else:
+            dest.write_bytes(make_test_image((500, 500), (200, 185, 170), format="JPEG"))
 
 
 class MockCloudflareImageProvider:
@@ -66,6 +91,7 @@ def test_full_pipeline_mock_restoration(client, db_session):
     """PHẦN 3.1 & 3.3: Kiểm thử toàn bộ luồng tạo thiết kế với mock Cloudflare FLUX."""
     headers, project, _catalog, best, lamp, _mismatch, _inactive = setup_recommendation_case(client, db_session)
     add_room_image(db_session, project)
+    seed_product_catalog_images(db_session, [best, lamp])
     # Ensure source room image is a valid readable image for QualityEvaluator
     storage = RoomImageStorageService()
     room_path = storage.resolve(db_session.get(RoomProject, project["id"]).room_image_path)
@@ -173,6 +199,7 @@ def test_cloudflare_error_handling_mock(client, db_session):
     """PHẦN 3.4: Kiểm tra 401, 403, 429, timeout và 500 code 3043."""
     headers, project, _catalog, best, lamp, _mismatch, _inactive = setup_recommendation_case(client, db_session)
     add_room_image(db_session, project)
+    seed_product_catalog_images(db_session, [best, lamp])
     # Ensure source room image is a valid readable image for QualityEvaluator
     storage = RoomImageStorageService()
     room_path = storage.resolve(db_session.get(RoomProject, project["id"]).room_image_path)
@@ -214,6 +241,7 @@ def test_safe_offline_mode_when_cloud_ai_disabled(client, db_session):
     """PHẦN 3.8: Kiểm tra khi ENABLE_CLOUD_AI=false, hệ thống tự động chạy Composite 2D không gọi Cloudflare."""
     headers, project, _catalog, best, lamp, _mismatch, _inactive = setup_recommendation_case(client, db_session)
     add_room_image(db_session, project)
+    seed_product_catalog_images(db_session, [best, lamp], isolated=True)
     # Ensure source room image is a valid readable image for QualityEvaluator
     storage = RoomImageStorageService()
     room_path = storage.resolve(db_session.get(RoomProject, project["id"]).room_image_path)
@@ -232,19 +260,18 @@ def test_safe_offline_mode_when_cloud_ai_disabled(client, db_session):
         )
         # Mock Cloudflare TUYỆT ĐỐI không bị gọi
         assert mock_cf.call_count == 0
-
-        # Nếu có sản phẩm cutout thì tạo bằng composite, nếu không thì trả lỗi 422/409 an toàn
-        if res.status_code == 201:
-            data = res.json()
-            assert data["provider"] == "composite"
-            assert data["verification_status"] == "VERIFIED"
-            assert data["is_ai_preview"] is False
+        assert res.status_code == 201, res.text
+        data = res.json()
+        assert data["provider"] == "composite"
+        assert data["verification_status"] == "COMPOSITE_FALLBACK"
+        assert data["is_ai_preview"] is False
 
 
 def test_no_stale_cache_leak_on_force(client, db_session):
     """PHẦN 3.5: Kiểm tra force=True không trả nhầm ảnh cũ từ cache."""
     headers, project, _catalog, best, lamp, _mismatch, _inactive = setup_recommendation_case(client, db_session)
     add_room_image(db_session, project)
+    seed_product_catalog_images(db_session, [best, lamp])
     # Ensure source room image is a valid readable image for QualityEvaluator
     storage = RoomImageStorageService()
     room_path = storage.resolve(db_session.get(RoomProject, project["id"]).room_image_path)

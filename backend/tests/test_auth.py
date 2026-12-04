@@ -78,3 +78,28 @@ def test_admin_can_access_admin_endpoint(client, db_session):
     response = client.get("/api/admin/dashboard-stats", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200
     assert response.json()["system_status"] == "OK"
+
+
+def test_duplicate_email_case_insensitive_and_whitespace_rejected(client):
+    first = register_user(client, email="  Presenter.Demo@University.EDU.VN ", password="Password123!")
+    assert first.status_code == 201
+    assert first.json()["user"]["email"] == "presenter.demo@university.edu.vn"
+
+    duplicate = register_user(client, email="presenter.demo@university.edu.vn", password="Password123!")
+    assert duplicate.status_code == 409
+
+    bad_email = register_user(client, email="not-an-email", password="Password123!")
+    assert bad_email.status_code == 422
+
+    login_mixed = client.post(
+        "/api/auth/login",
+        json={"email": " PRESENTER.DEMO@university.edu.vn ", "password": "Password123!"},
+    )
+    assert login_mixed.status_code == 200
+    refresh_token = login_mixed.json()["refresh_token"]
+    refreshed = client.post("/api/auth/refresh", json={"refresh_token": refresh_token})
+    assert refreshed.status_code == 200
+    assert refreshed.json()["access_token"]
+
+    bad_login = client.post("/api/auth/login", json={"email": "presenter.demo@university.edu.vn", "password": "WrongPassword!"})
+    assert bad_login.status_code == 401

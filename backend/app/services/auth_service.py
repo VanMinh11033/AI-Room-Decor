@@ -6,14 +6,15 @@ from app.models.entities import Cart, Role, RoleName, User, UserProfile
 
 
 def create_customer(db: Session, email: str, password: str, full_name: str) -> User:
-    if db.query(User).filter(User.email == email).first():
+    normalized_email = email.strip().lower()
+    if db.query(User).filter(User.email == normalized_email).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
     customer_role = db.query(Role).filter(Role.name == RoleName.CUSTOMER).first()
     if customer_role is None:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Customer role is not seeded")
     user = User(
-        email=email.lower(),
-        full_name=full_name,
+        email=normalized_email,
+        full_name=full_name.strip(),
         hashed_password=get_password_hash(password),
         role_id=customer_role.id,
         is_active=True,
@@ -28,10 +29,11 @@ def create_customer(db: Session, email: str, password: str, full_name: str) -> U
 
 
 def authenticate(db: Session, email: str, password: str) -> User:
+    normalized_email = email.strip().lower()
     user = (
         db.query(User)
         .options(joinedload(User.role))
-        .filter(User.email == email.lower())
+        .filter(User.email == normalized_email)
         .first()
     )
     if user is None or not verify_password(password, user.hashed_password):

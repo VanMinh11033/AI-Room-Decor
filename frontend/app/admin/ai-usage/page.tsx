@@ -110,15 +110,15 @@ export default function AdminAIUsagePage() {
   const summary = data?.summary;
 
   const cfUsed = summary?.today_cloudflare_calls ?? 0;
-  const cfLimit = summary?.cloudflare_daily_system_limit ?? 10;
-  const cfPercent = Math.min(100, Math.round((cfUsed / cfLimit) * 100));
+  const cfLimit = summary?.cloudflare_effective_system_limit ?? summary?.cloudflare_daily_system_limit ?? 10;
+  const cfPercent = cfLimit > 0 ? Math.min(100, Math.round((cfUsed / cfLimit) * 100)) : 0;
 
   const geminiUsed = summary?.today_gemini_calls ?? 0;
   const geminiLimit = summary?.gemini_daily_system_limit ?? 50;
-  const geminiPercent = Math.min(100, Math.round((geminiUsed / geminiLimit) * 100));
+  const geminiPercent = geminiLimit > 0 ? Math.min(100, Math.round((geminiUsed / geminiLimit) * 100)) : 0;
 
   const isKillSwitchActive = summary?.cloud_ai_enabled === false;
-  const activeMode = accessModeData?.mode ?? (summary?.ai_access_mode as "DEFENSE_ONLY" | "PUBLIC_TRIAL" | "DISABLED" | undefined) ?? "PUBLIC_TRIAL";
+  const activeMode = accessModeData?.mode ?? (summary?.ai_access_mode as "DEFENSE_ONLY" | "PUBLIC_TRIAL" | "DISABLED" | undefined) ?? "DEFENSE_ONLY";
   const presenterConfigured = accessModeData?.presenter_configured ?? summary?.presenter_configured ?? false;
   const demoPrivilegeActive = accessModeData?.graduation_demo_enabled ?? summary?.graduation_demo_enabled ?? false;
   const normalUserLimit = accessModeData?.normal_daily_user_limit ?? summary?.normal_daily_user_limit ?? 1;
